@@ -1,16 +1,12 @@
 """開機後以 root 執行：判定上一次更新的結果。
 
-修改紀錄：
-  2026-11-26：改寫 autoboot.txt 改用 state.overwrite（原地覆寫），取代 atomic_write。
-
 verifying / writing ──> failed (interrupted)
-pending ─┬─ 開在舊 slot ──────────────> rolled_back
-         └─ 開在新 slot ─┬─ 健康 ────> 改寫 autoboot.txt ─> committed
-                         ├─ 逾時 ────> 一般重開機（回舊 slot）
-                         └─ 確認出錯 ─> 重開機（回舊 slot）
+pending ─┬─ 開在舊 slot ──────────────> rolled_back（U-Boot 已經切回來）
+         └─ 開在新 slot ─┬─ 健康 ────> 清 U-Boot 的 upgrade_available ─> committed
+                         ├─ 逾時 ────> 重開機（U-Boot 回滾）
+                         └─ 確認出錯 ─> 重開機（U-Boot 回滾）
 """
 import logging
-import os
 import sys
 import time
 
@@ -21,8 +17,7 @@ log = logging.getLogger("rpiota-commit")
 
 
 def _on_target(env, current):
-    active = env.slot_dir / "active" / "system"
-    return os.path.realpath(active) == current.get("slot_dev")
+    return env.slot() == current.get("slot")
 
 
 def _units(env):
@@ -44,20 +39,33 @@ def _healthy(env):
     return bool(units)
 
 
+def _switched(env, current):
+    """寫入中斷電，但 SWUpdate 其實已經切換完、而且現在就開在新系統上。"""
+    if current["state"] != "writing" or not _on_target(env, current):
+        return False
+    try:
+        return env.bootenv("upgrade_available") == "1"
+    except Exception:
+        log.exception("unable to read the boot environment")
+        return False
+
+
 # 判定流程（整體狀態圖見本檔開頭）：
 #
-#   state 是 verifying / writing？ ──是──> 刪暫存檔，failed(interrupted)
-#        │否
+#   state 是 verifying / writing？ ──是──> 刪暫存檔
+#        │否                              已切換到新系統？ ──是──> 當成 pending
+#        │                                     └──否──> failed(interrupted)
 #   state 是 pending？ ──否──> 原狀態不動
 #        │是
-#   開在目標 slot？ ──否──> rolled_back
-#        │是               （先前記了原因就沿用）
+#   開在目標 slot？ ──否──> rolled_back（先前記了原因就沿用）
+#        │是
+#   upgrade_available 已經是 0？ ──是──> committed
+#        │否                            （上次確認完、還沒記狀態就斷電）
 #        v
 #   ┌─> 健康檢查：成功次數 +1，失敗歸零
-#   │       ├─ 連續 2 次成功 ──> rpi-slot-tryboot 產生內容
-#   │       │                    ──> 改寫 autoboot.txt ──> committed
+#   │       ├─ 連續 2 次成功 ──> bootcount=0 ──> upgrade_available=0 ──> committed
 #   │       ├─ 超過 timeout_s ──> 記 pending(health_failed) ──> reboot
-#   │       │                    ──> 回舊 slot，下次開機判為 rolled_back
+#   │       │                    ──> U-Boot 開回舊 slot，下次開機判為 rolled_back
 #   └───────┴─ 其他：等 interval_s 秒再查
 def commit(env, timeout_s=180, interval_s=5, sleep=time.sleep, clock=time.monotonic):
     """回傳最後狀態。"""
@@ -66,32 +74,35 @@ def commit(env, timeout_s=180, interval_s=5, sleep=time.sleep, clock=time.monoto
     if status in ("verifying", "writing"):
         env.pending.unlink(missing_ok=True)
         env.part.unlink(missing_ok=True)
-        state.write(env, "failed", error="interrupted", target=target)
-        return "failed"
-    if status != "pending":
+        if not _switched(env, current):
+            state.write(env, "failed", error="interrupted", target=target)
+            return "failed"
+        state.write(env, "pending", target=target, slot=current["slot"])
+        current = state.read(env)
+    elif status != "pending":
         return status
     if not _on_target(env, current):
         # pending 時記下的 error 就是退回的原因；沒記代表新版本沒開起來
         error = current.get("error") or "rolled_back"
         state.write(env, "rolled_back", error=error, target=target)
         return "rolled_back"
+    if env.bootenv("upgrade_available") == "0":
+        state.write(env, "committed", target=target)
+        return "committed"
     deadline = clock() + timeout_s
     passed = 0
     while True:
         passed = passed + 1 if _healthy(env) else 0
         if passed >= 2:
-            config = env.run(["rpi-slot-tryboot"])
-            if not config.strip():
-                raise ValueError("rpi-slot-tryboot produced no output")
-            # FAT 上的開機設定檔要原地覆寫；寫成功後才記 committed
-            state.overwrite(env.autoboot, config)
+            env.set_bootenv("bootcount", "0")
+            env.set_bootenv("upgrade_available", "0")
             state.write(env, "committed", target=target)
             return "committed"
         if clock() >= deadline:
             break
         sleep(interval_s)
     state.write(env, "pending", error="health_failed", target=target,
-                slot_dev=current.get("slot_dev"))
+                slot=current["slot"])
     env.run(["reboot"])
     return "pending"
 
@@ -102,7 +113,7 @@ def _record_failure(env, current):
         return  # 已經有更明確的原因（health_failed）
     try:
         state.write(env, "pending", error="commit_failed", target=current.get("target"),
-                    slot_dev=current.get("slot_dev"))
+                    slot=current.get("slot"))
     except OSError:
         log.exception("unable to record the failure reason")  # 記不下來也要照常重開
 

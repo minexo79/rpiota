@@ -5,7 +5,8 @@ device-tree / meminfo / lscpu ──> read() ──> web 的 /api/status
 import subprocess
 
 UNKNOWN = "unknown"
-GPUS = {"brcm,bcm2711": "VideoCore VI"}  # device-tree compatible ─> GPU 型號
+# device-tree compatible ─> GPU 型號
+GPUS = {"brcm,bcm2711": "VideoCore VI", "brcm,bcm2837": "VideoCore IV"}
 
 
 def _strings(path):

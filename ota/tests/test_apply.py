@@ -1,13 +1,10 @@
-import hashlib
-import json
-import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from .helpers import BLOCK, make_bundle, make_env, rewrite_tar
+from .helpers import make_env, make_swu
 from rpiota import apply, state
 
 
@@ -17,176 +14,112 @@ class ApplyTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         self.env = make_env(self.dir / "device")
-        self.other = self.env.slot_dir / "other"
-        self.active = self.env.slot_dir / "active"
 
-    def stage(self, **options):
-        path, boot, system = make_bundle(self.dir, **options)
-        path.replace(self.env.pending)
-        return boot, system
+    def stage(self):
+        make_swu(self.dir).replace(self.env.pending)
 
-    def assert_failed(self, code):
+    def result(self):
         current = state.read(self.env)
-        self.assertEqual((current["state"], current["error"]), ("failed", code))
-        self.assertEqual(self.env.calls, [])
-        self.assertFalse(self.env.pending.exists())
+        return current["state"], current["error"]
 
-    def contents(self):
-        return [(d / p).read_bytes() for d in (self.active, self.other)
-                for p in ("boot", "system")]
+    def test_success_installs_other_slot_and_reboots(self):
+        for active, other in (("a", "b"), ("b", "a")):
+            with self.subTest(active):
+                state.write(self.env, "idle")
+                self.env.cmdline.write_text(f"rw rpiota.slot={active}\n")
+                self.stage()
+                apply.apply(self.env)
+                self.assertEqual(self.env.installs[-1], ("pending.swu", f"stable,copy-{other}"))
+                current = state.read(self.env)
+                self.assertEqual((current["state"], current["target"], current["slot"]),
+                                 ("pending", "2.0", other))
+                self.assertEqual(self.env.calls[-1], ["reboot"])
+                self.assertFalse(self.env.pending.exists())
 
-    def test_success_writes_other_slot(self):
-        before = (self.active / "system").read_bytes()
-        boot, system = self.stage()
+    def test_records_target_slot_while_writing(self):
+        # 切換 slot 後、記 pending 前斷電時，commit 靠這個欄位認出新系統
+        seen = []
+
+        def install(image, selection, report):
+            report(40)
+            seen.append(state.read(self.env))
+
+        self.env.install = install
+        self.stage()
         apply.apply(self.env)
-        self.assertEqual((self.other / "boot").read_bytes()[:len(boot)], boot)
-        self.assertEqual((self.other / "system").read_bytes()[:len(system)], system)
-        self.assertEqual((self.active / "system").read_bytes(), before)
-        current = state.read(self.env)
-        self.assertEqual((current["state"], current["target"]), ("pending", "2.0"))
-        self.assertTrue(current["slot_dev"].endswith("system"))
-        self.assertEqual(self.env.calls[-1], ["reboot", "0 tryboot"])
-        self.assertFalse(self.env.pending.exists())
+        self.assertEqual(seen, [{"state": "writing", "error": None, "target": "2.0",
+                                 "slot": "b", "progress": {"part": "system", "percent": 40}}])
+        self.assertNotIn("progress", state.read(self.env))
 
-    def test_reports_progress(self):
+    def test_progress_is_not_written_for_every_percent(self):
         seen, write = [], state.write
 
-        def spy(env, name, *args, **kwargs):
+        def spy(env, name, **kwargs):
             if kwargs.get("progress"):
-                seen.append(kwargs["progress"])
-            write(env, name, *args, **kwargs)
+                seen.append(kwargs["progress"]["percent"])
+            write(env, name, **kwargs)
 
+        def install(image, selection, report):
+            for percent in range(101):
+                report(percent)
+
+        self.env.install = install
         self.stage()
         with mock.patch.object(state, "write", spy):
             apply.apply(self.env)
-        for part in ("boot", "system"):
-            percents = [p["percent"] for p in seen if p["part"] == part]
-            self.assertEqual((percents[0], percents[-1]), (0, 100), part)
-            self.assertEqual(percents, sorted(set(percents)), part)
-        self.assertNotIn("progress", state.read(self.env))
+        self.assertEqual(seen, list(range(0, 101, 2)))
 
-    def test_rejects(self):
-        before = self.contents()
-        self.stage(device_class="pi5")
+    def assert_failed(self, code):
+        self.assertEqual(self.result(), ("failed", code))
+        self.assertNotIn(["reboot"], self.env.calls)
+        self.assertFalse(self.env.pending.exists())
+
+    def test_not_a_package(self):
+        self.env.pending.write_bytes(b"junk")
         apply.apply(self.env)
-        self.assert_failed("wrong_device")
-        self.assertEqual(self.contents(), before)
-        self.assertTrue(self.stamp("b").exists())
+        self.assert_failed("bad_bundle")
+        self.assertEqual(self.env.installs, [])
 
-    def stamp(self, slot):
-        return self.env.persistent_slots / f"system_{slot}" / "var" / ".updated"
-
-    def test_older_and_same_version_install(self):
-        # make_env 的目前映像 epoch 是 1000
-        for epoch in (500, 1000):
-            with self.subTest(epoch):
-                state.write(self.env, "idle")
-                self.stage(epoch=epoch)
+    def test_unknown_slot_installs_nothing(self):
+        for cmdline in ("rw\n", "rpiota.slot=c\n", "rpiota.slot=ab\n"):
+            with self.subTest(cmdline):
+                self.env.cmdline.write_text(cmdline)
+                self.stage()
                 apply.apply(self.env)
-                self.assertEqual(state.read(self.env)["state"], "pending")
+                self.assert_failed("write_failed")
+                self.assertEqual(self.env.installs, [])
 
-    def test_resets_target_var(self):
-        self.stage()
-        apply.apply(self.env)
-        self.assertFalse(self.stamp("b").exists())
-        self.assertTrue(self.stamp("a").exists())
+    def test_install_failure(self):
+        def install(*args):
+            raise subprocess.CalledProcessError(1, "swupdate")
 
-    def test_missing_stamp_is_ok(self):
-        self.stamp("b").unlink()
-        self.stage()
-        apply.apply(self.env)
-        self.assertEqual(state.read(self.env)["state"], "pending")
-
-    def assert_nothing_written(self):
-        before = self.contents()
+        self.env.install = install
         self.stage()
         apply.apply(self.env)
         self.assert_failed("write_failed")
-        self.assertEqual(self.contents(), before)
-        self.assertTrue(self.stamp("a").exists())
 
-    def test_unknown_target_slot_writes_nothing(self):
-        (self.env.label_dir / "system_b").unlink()
-        self.assert_nothing_written()
+    def test_reboot_failure_switches_back(self):
+        base = self.env.run
 
-    def test_missing_var_directory_writes_nothing(self):
-        self.stamp("b").unlink()
-        self.stamp("b").parent.rmdir()
-        self.assert_nothing_written()
-
-    def test_stamp_removal_failure_writes_nothing(self):
-        self.stamp("b").unlink()
-        self.stamp("b").mkdir()
-        self.assert_nothing_written()
-
-    def test_bad_hash(self):
-        self.stage()
-        broken = rewrite_tar(self.env.pending, self.dir / "broken",
-                             lambda m: m[:2] + [(m[2][0], b"x")])
-        broken.replace(self.env.pending)
-        apply.apply(self.env)
-        self.assert_failed("bad_hash")
-
-    def test_too_large(self):
-        (self.other / "system").write_bytes(b"s" * BLOCK)
-        before = self.contents()
-        self.stage()
-        apply.apply(self.env)
-        self.assert_failed("too_large")
-        self.assertEqual(self.contents(), before)
-
-    def test_write_error(self):
-        # 雜湊正確但內容不是 sparse 映像
-        self.stage()
-        junk = subprocess.run(["zstd", "-q"], input=b"j" * 100, capture_output=True,
-                              check=True).stdout
-
-        def edit(members):
-            manifest = json.loads(members[0][1])
-            manifest["system"]["sha256"] = hashlib.sha256(junk).hexdigest()
-            return [("manifest.json", json.dumps(manifest).encode()), members[1],
-                    (members[2][0], junk)]
-
-        rewrite_tar(self.env.pending, self.dir / "bad", edit).replace(self.env.pending)
-        apply.apply(self.env)
-        self.assert_failed("write_failed")
-
-    def test_missing_device_is_not_created(self):
-        (self.other / "boot").unlink()
-        self.stage()
-        apply.apply(self.env)
-        self.assert_failed("write_failed")
-        self.assertFalse((self.other / "boot").exists())
-
-    def test_never_writes_active_slot(self):
-        self.env.slot_dir.joinpath("other").rename(self.dir / "unused")
-        self.env.slot_dir.joinpath("other").mkdir()
-        # 模擬 other 與 active 指到同一個裝置
-        for part in ("boot", "system"):
-            os.link(self.active / part, self.other / part)
-        before = self.contents()
-        self.stage()
-        apply.apply(self.env)
-        self.assert_failed("write_failed")
-        self.assertEqual(self.contents(), before)
-
-    def test_reboot_failure(self):
         def run(args):
-            raise OSError("no reboot")
+            if args == ["reboot"]:
+                raise OSError("no reboot")
+            return base(args)
+
         self.env.run = run
+        self.env.vars.update(slot="b", upgrade_available="1")  # SWUpdate 已經切過去
         self.stage()
         apply.apply(self.env)
-        current = state.read(self.env)
-        self.assertEqual((current["state"], current["error"]), ("failed", "write_failed"))
+        self.assertEqual(self.result(), ("failed", "write_failed"))
+        self.assertEqual((self.env.vars["slot"], self.env.vars["upgrade_available"]),
+                         ("a", "0"))
 
     def test_busy_while_pending(self):
-        state.write(self.env, "pending", target="1.5", slot_dev="/dev/x")
-        before = self.contents()
+        state.write(self.env, "pending", target="1.5", slot="b")
         self.stage()
         apply.apply(self.env)
-        self.assertEqual(state.read(self.env)["state"], "pending")
         self.assertEqual(state.read(self.env)["target"], "1.5")
-        self.assertEqual(self.contents(), before)
+        self.assertEqual(self.env.installs, [])
         self.assertEqual(self.env.calls, [])
         self.assertFalse(self.env.pending.exists())
 

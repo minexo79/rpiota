@@ -1,0 +1,14 @@
+start_file=start4.elf
+fixup_file=fixup4.dat
+
+# Pi 韌體載入 U-Boot，U-Boot 再依 boot.scr 載入核心
+arm_64bit=1
+kernel=u-boot.bin
+
+# 序列主控台（ttyS0，115200）
+enable_uart=1
+
+disable_overscan=1
+
+# CM4 IO Board 的 USB 2.0
+dtoverlay=dwc2,dr_mode=host

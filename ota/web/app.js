@@ -13,11 +13,8 @@ const STATES = {
 };
 const ERRORS = {
   bad_bundle: "Invalid or incomplete update package.",
-  bad_hash: "Update package is corrupted.",
-  wrong_device: "Update package is for a different device.",
-  too_large: "Image is larger than the partition.",
   busy: "Another update is in progress.",
-  write_failed: "Writing failed.",
+  write_failed: "Installation failed. See the device log.",
   interrupted: "The previous update was interrupted.",
   health_failed: "The new version failed the health check.",
   commit_failed: "The new version booted but could not be confirmed.",

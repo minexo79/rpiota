@@ -1,0 +1,3 @@
+# 給 SWUpdate 固定的名稱，分割區編號要和 uboot/boot.cmd 一致
+SUBSYSTEM=="block", KERNEL=="mmcblk0p2", SYMLINK+="rpiota/system_a"
+SUBSYSTEM=="block", KERNEL=="mmcblk0p3", SYMLINK+="rpiota/system_b"

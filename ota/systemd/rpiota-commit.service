@@ -1,9 +1,9 @@
 [Unit]
-Description=Commit or roll back after an OTA tryboot
-RequiresMountsFor=/persistent /bootfs
+Description=Commit or roll back after an OTA update
+RequiresMountsFor=/persistent
 # 只排在要檢查的服務後面；不可 After=multi-user.target（順序循環）
-Wants=ssh.service avahi-daemon.service rpiota-web.service rpiota-hello.service
-After=ssh.service avahi-daemon.service rpiota-web.service rpiota-hello.service
+Wants=sshd.service avahi-daemon.service rpiota-web.service
+After=sshd.service avahi-daemon.service rpiota-web.service
 FailureAction=reboot
 
 [Service]

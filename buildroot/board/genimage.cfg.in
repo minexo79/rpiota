@@ -1,0 +1,54 @@
+# SD 卡配置（分割區編號要和 boot.cmd、udev 規則、fstab 一致）
+#   raw 0x100000 / 0x120000  U-Boot 環境兩份
+#   p1 boot  p2 system A  p3 system B  p4 persistent
+
+image boot.vfat {
+	vfat {
+		files = {
+#BOOT_FILES#
+		}
+	}
+
+	size = 64M
+}
+
+image sdcard.img {
+	hdimage {
+	}
+
+	partition uboot-env {
+		in-partition-table = "no"
+		offset = 0x100000
+		size = 0x20000
+		image = "uboot-env.bin"
+	}
+
+	partition uboot-env-redund {
+		in-partition-table = "no"
+		offset = 0x120000
+		size = 0x20000
+		image = "uboot-env.bin"
+	}
+
+	partition boot {
+		partition-type = 0xC
+		bootable = "true"
+		offset = 4M
+		image = "boot.vfat"
+	}
+
+	partition system_a {
+		partition-type = 0x83
+		image = "rootfs.ext4"
+	}
+
+	partition system_b {
+		partition-type = 0x83
+		image = "rootfs.ext4"
+	}
+
+	partition persistent {
+		partition-type = 0x83
+		image = "persistent.ext4"
+	}
+}

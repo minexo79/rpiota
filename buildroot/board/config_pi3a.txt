@@ -1,0 +1,13 @@
+# Raspberry Pi 3 Model A+（韌體用 bootcode.bin、start.elf）
+
+# Pi 韌體載入 U-Boot，U-Boot 再依 boot.scr 載入核心
+arm_64bit=1
+kernel=u-boot.bin
+
+# 序列主控台（ttyS0，115200）
+enable_uart=1
+
+# 只有 512 MB 記憶體，沒接螢幕需求時少分一些給 GPU
+gpu_mem=64
+
+disable_overscan=1

@@ -13,10 +13,10 @@ class StateTest(unittest.TestCase):
 
     def test_state_default_and_roundtrip(self):
         self.assertEqual(state.read(self.env)["state"], "idle")
-        state.write(self.env, "pending", target="2.0", slot_dev="/dev/x")
+        state.write(self.env, "pending", target="2.0", slot="b")
         self.assertEqual(
             state.read(self.env),
-            {"state": "pending", "error": None, "target": "2.0", "slot_dev": "/dev/x"})
+            {"state": "pending", "error": None, "target": "2.0", "slot": "b"})
 
     def test_corrupt_state_reads_as_idle(self):
         (self.env.ota_dir / "state.json").write_text("{")

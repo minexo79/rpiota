@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from .helpers import make_bundle, make_env
+from .helpers import make_env, make_swu
 from rpiota import state, web
 
 
@@ -19,7 +19,7 @@ class WebTest(unittest.TestCase):
         self.dir = Path(self.tmp.name)
         self.env = make_env(self.dir / "device")
         self.env.model.write_bytes(b"Test Board Rev 1.0\0")
-        self.bundle = make_bundle(self.dir)[0].read_bytes()
+        self.bundle = make_swu(self.dir).read_bytes()
         static = Path(__file__).resolve().parents[1] / "web"
         self.server = web.make_server(self.env, "127.0.0.1", 0, static)
         self.port = self.server.server_address[1]
@@ -59,11 +59,11 @@ class WebTest(unittest.TestCase):
         status, data = self.api("PUT", "/api/upload", self.bundle)
         self.assertEqual((status, data), (202, {"ok": True, "version": "2.0"}))
         self.assertEqual(self.env.upload.read_bytes(), self.bundle)
-        self.assertEqual(self.incoming(), ["upload.ota"])  # 上傳不會觸發套用
+        self.assertEqual(self.incoming(), ["upload.swu"])  # 上傳不會觸發套用
         self.assertEqual(self.api("GET", "/api/status")[1]["uploaded"], "2.0")
         status, data = self.api("POST", "/api/apply")
         self.assertEqual((status, data), (202, {"ok": True}))
-        self.assertEqual(self.incoming(), ["pending.ota"])
+        self.assertEqual(self.incoming(), ["pending.swu"])
         current = self.api("GET", "/api/status")[1]
         self.assertEqual((current["state"], current["target"]), ("verifying", "2.0"))
 
@@ -84,8 +84,8 @@ class WebTest(unittest.TestCase):
                 self.env.upload.write_bytes(self.bundle)
                 self.assertEqual(self.api("PUT", "/api/upload", self.bundle), busy)
                 self.assertEqual(self.api("POST", "/api/apply"), busy)
-                self.assertEqual(self.incoming(), ["upload.ota"])
-        state.write(self.env, "failed", error="bad_hash")
+                self.assertEqual(self.incoming(), ["upload.swu"])
+        state.write(self.env, "failed", error="write_failed")
         self.env.pending.write_bytes(b"x")
         self.assertEqual(self.api("PUT", "/api/upload", self.bundle), busy)
         self.assertEqual(self.api("POST", "/api/apply"), busy)

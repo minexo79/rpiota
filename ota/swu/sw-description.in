@@ -1,0 +1,50 @@
+/*
+  SWUpdate 的安裝說明。rpiota.swu 打包時填入 版本號與雜湊。
+  copy-a 寫到 slot A、copy-b 寫到 slot B；apply 選目前沒在用的那組。
+  bootenv 只在映像寫完且雜湊正確後才會寫入 U-Boot。
+*/
+software =
+{
+    version = "@VERSION@";
+    hardware-compatibility: [ "@HARDWARE@" ];
+
+    stable =
+    {
+        copy-a:
+        {
+            images: (
+                {
+                    filename = "rootfs.ext4.zst";
+                    device = "/dev/rpiota/system_a";
+                    type = "raw";
+                    compressed = "zstd";
+                    installed-directly = true;
+                    sha256 = "@SHA256@";
+                }
+            );
+            bootenv: (
+                { name = "slot"; value = "a"; },
+                { name = "upgrade_available"; value = "1"; },
+                { name = "bootcount"; value = "0"; }
+            );
+        };
+        copy-b:
+        {
+            images: (
+                {
+                    filename = "rootfs.ext4.zst";
+                    device = "/dev/rpiota/system_b";
+                    type = "raw";
+                    compressed = "zstd";
+                    installed-directly = true;
+                    sha256 = "@SHA256@";
+                }
+            );
+            bootenv: (
+                { name = "slot"; value = "b"; },
+                { name = "upgrade_available"; value = "1"; },
+                { name = "bootcount"; value = "0"; }
+            );
+        };
+    };
+}

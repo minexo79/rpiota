@@ -1,7 +1,7 @@
 """更新網頁（非 root）。沒有任何身分驗證，只適合實驗網路。
 
-PUT /api/upload ─> upload.part ─(收滿且是更新包)─> upload.ota
-POST /api/apply ─> upload.ota 改名 pending.ota ─> apply 服務接手
+PUT /api/upload ─> upload.part ─(收滿且是更新包)─> upload.swu
+POST /api/apply ─> upload.swu 改名 pending.swu ─> apply 服務接手
 GET /api/status ─> 硬體資訊、裝置名稱、目前版本、slot、更新狀態
 """
 import argparse
@@ -14,7 +14,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import bundle, hwinfo, state
+from . import hwinfo, state, swu
 from .env import Env
 
 CHUNK = 1 << 20
@@ -31,9 +31,9 @@ def status(env, hardware):
     name, error, target = current["state"], current.get("error"), current.get("target")
     if name not in BUSY and env.pending.exists():
         # 已按更新，套用服務還沒寫狀態
-        name, error, target = "verifying", None, bundle.version_of(env.pending)
+        name, error, target = "verifying", None, swu.version_of(env.pending)
     return {"state": name, "error": error, "version": env.version(), "slot": env.slot(),
-            "target": target, "uploaded": bundle.version_of(env.upload),
+            "target": target, "uploaded": swu.version_of(env.upload),
             "progress": current.get("progress") if name == "writing" else None,
             "device": socket.gethostname(), **hardware}
 
@@ -85,13 +85,13 @@ def make_server(env, host, port, static_dir):
         #
         #   忙碌中？ ──是──> 409 busy
         #      │否
-        #   刪舊 upload.ota ──> 空間夠？ ──否──> 507 no_space
+        #   刪舊 upload.swu ──> 空間夠？ ──否──> 507 no_space
         #      │是
         #   寫入 upload.part ─┬─ 提早斷線 ──> 400 bad_bundle
         #      │              └─ 磁碟滿 ───> 507 no_space
         #   讀得到版本號？ ──否──> 400 bad_bundle（雜湊留給 apply 檢查）
         #      │是
-        #   改名 upload.ota ──> 202
+        #   改名 upload.swu ──> 202
         def receive(self, length):
             if _busy(env):
                 self.drain(length)
@@ -114,7 +114,7 @@ def make_server(env, host, port, static_dir):
                     raise
                 self.drain(left)
                 return _failure(507, "no_space")
-            version = bundle.version_of(env.part)
+            version = swu.version_of(env.part)
             if version is None:
                 return _failure(400, "bad_bundle")
             env.part.replace(env.upload)
@@ -143,7 +143,7 @@ def make_server(env, host, port, static_dir):
         #
         #   忙碌中？ ──是──> 409 busy
         #      │否
-        #   upload.ota ─改名─> pending.ota ──> 202
+        #   upload.swu ─改名─> pending.swu ──> 202
         #      │ 沒有檔案            │
         #      v                     v
         #   409 no_upload     apply.path 啟動 apply.py
@@ -174,14 +174,14 @@ def main():
     parser = argparse.ArgumentParser(description="OTA update web server")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8080)
-    for name in ("ota_dir", "conf_dir", "slot_dir", "label_dir"):
+    for name in ("ota_dir", "conf_dir", "cmdline"):
         parser.add_argument("--" + name.replace("_", "-"), type=Path,
                             default=getattr(Env, name))
     parser.add_argument("--static-dir", type=Path,
                         default=Path(__file__).resolve().parents[1] / "web")
     args = parser.parse_args()
     env = Env(ota_dir=args.ota_dir, conf_dir=args.conf_dir,
-              slot_dir=args.slot_dir, label_dir=args.label_dir)
+              cmdline=args.cmdline)
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     server = make_server(env, args.host, args.port, args.static_dir)
     logging.info("http://%s:%d", args.host, args.port)
